@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>m2_bigdata — Defending the Project</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+
+<p class="kicker">Course home</p>
+<h1>Defending the m2_bigdata Project</h1>
+<p class="subtitle">A six-lesson path through every concept in the stack, told through one message travelling end-to-end. Built for the M2 review.</p>
+
+<div class="objective">
+  <span class="label">Mission</span>
+  Present and defend the project at the M2 review: explain the data flow in under two minutes, justify each technology choice, and back claims with the project's measured numbers.
+</div>
+
+<h2>Lessons</h2>
+<ol class="lesson-list">
+  <li><a href="0001-journey-of-one-message.html">Journey of One Message</a> — follow a single session row from the opencode plugin to both dashboards; the whole map.</li>
+  <li><a href="0002-buckets-objects-keys.html">Buckets, Objects and Keys</a> — how MinIO/S3 stores the Parquet files, and why naming matters.</li>
+  <li><a href="0003-topic-partition-offset.html">Topic, Partition, Offset, Consumer Group</a> — Kafka semantics of the <code>sessions</code> topic.</li>
+  <li><a href="0004-parquet-columnar.html">Parquet and the Columnar Advantage</a> — what's inside an archive file and why the format is a jury favourite.</li>
+  <li><a href="0005-iceberg-on-nessie.html">Iceberg Tables on a Nessie Catalog</a> — snapshots, hidden partitioning, MERGE, Git-like versioning.</li>
+  <li><a href="0006-small-files-performance.html">Small Files and Performance Tuning</a> — the measured before/after numbers; the most likely jury probe.</li>
+</ol>
+
+<h2>Reference</h2>
+<ul class="resource-list">
+  <li><a href="../reference/stack-cheatsheet.html">Stack Cheatsheet</a> — ports, credentials, key numbers, jury one-liners. Print this one.</li>
+  <li><a href="../GLOSSARY.md">Glossary</a> — canonical terms promoted as you learn them.</li>
+  <li><a href="../RESOURCES.md">Resources</a> — verified primary sources behind every lesson.</li>
+</ul>
+
+<h2>How to use this course</h2>
+<p>Each lesson ends with a recall block (answer from memory first, then open it) and a short quiz. Lessons are self-contained HTML — they open directly in a browser and print cleanly.</p>
+
+<footer class="colophon">Teaching workspace of the m2_bigdata repository · mission: M2 review · lessons in English</footer>
+
+</body>
+</html>

@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>04 · Parquet and the Columnar Advantage — m2_bigdata</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+
+<p class="kicker">Lesson 04 of 6</p>
+<h1>Parquet and the Columnar Advantage</h1>
+<p class="subtitle">What is actually inside an archive file, and why "columnar" is the answer to half of the jury's storage questions.</p>
+
+<div class="objective">
+  <span class="label">Objective</span>
+  Describe the internal structure of a Parquet file (row groups → column chunks → pages), explain why analytics reads are faster on it than on JSON/CSV, and connect it to this project's schema.
+</div>
+
+<h2>Concept: how Parquet stores data</h2>
+<p>Parquet is the Apache columnar file format for analytical data. The <a href="https://parquet.apache.org/docs/">Parquet documentation</a> structures a file like this:</p>
+<div class="flow">
+  <span class="node">File</span><span class="arrow">→</span>
+  <span class="node">Row group(s)</span><span class="arrow">→</span>
+  <span class="node">Column chunk (per column)</span><span class="arrow">→</span>
+  <span class="node">Page(s)</span>
+</div>
+<ul>
+  <li><strong>Row group</strong>: a horizontal slice of rows (here: batches of up to 2 000 rows per Connect flush end up grouped into row groups).</li>
+  <li><strong>Column chunk</strong>: all values of one column within a row group, stored contiguously — a query reading <code>role</code> never touches <code>content</code>.</li>
+  <li><strong>Page</strong>: the unit of compression and encoding inside a chunk; Parquet applies dictionary/run-length encodings and stores <strong>column statistics</strong> (min/max) in the footer so readers can skip whole pages.</li>
+  <li><strong>Footer</strong>: schema + metadata, always read first — that's how a reader knows where each column lives without scanning.</li>
+</ul>
+
+<h2>Why columnar wins for this project</h2>
+<table>
+  <thead><tr><th>Property</th><th>Row formats (CSV, JSON, NDJSON)</th><th>Parquet</th></tr></thead>
+  <tbody>
+    <tr><td>Read <code>session_id</code> only</td><td>Parse every field of every record</td><td>Read one column chunk — skip the rest</td></tr>
+    <tr><td>Compression</td><td>Text compresses, but you decompress all</td><td>Same-type values together → high zstd ratios (Connect uses zstd)</td></tr>
+    <tr><td>Skipping</td><td>None</td><td>min/max stats skip pages and row groups</td></tr>
+    <tr><td>Schema</td><td>Implicit, fragile</td><td>Explicit in the footer; evolution rules defined</td></tr>
+    <tr><td>Type safety</td><td>Strings, re-parsed forever</td><td>Native types: <code>integer</code>, <code>timestamp</code>, <code>string</code></td></tr>
+    </tbody>
+</table>
+<p>Concrete consequence for the dashboards: the Streamlit dashboard aggregates columns like <code>role</code>, <code>timestamp</code>, <code>tokens_out</code> over hundreds of thousands of rows. On Parquet it reads only those column chunks; with row-oriented JSON it would read every message body — the <code>content</code> column is by far the largest.</p>
+
+<h2>Project example: the archive schema</h2>
+<p>The Connect sink (<code>redpanda-connect/s3-archive.yaml</code>) writes 17 columns, one row per decision-tree node:</p>
+<pre><code>-- always present
+session_id STRING, timestamp TIMESTAMP, role STRING, content STRING
+-- optional metadata
+repository, model, message_index INT, tokens_in INT, tokens_out INT,
+harness STRING, topic STRING
+-- decision tree
+decision_node_id INT, decision_parent_id INT,
+decision_node_type STRING, decision_status STRING,
+tool_name STRING, tool_input STRING</code></pre>
+<p>Notice the design: <code>content</code> is a fat string column, while the decision-tree columns are narrow typed ones. Columnar storage makes exactly this mix cheap — the fat column is written once and only read by readers who need text.</p>
+
+<div class="jury">
+  <span class="label">Jury angle</span>
+  "Why not JSONL in S3?" → JSONL works for one-shot dumps but: no column pruning, no stats-based skipping, schema implicit in every line, and each reader re-parses text forever. Parquet + Iceberg turns the same bytes into a queryable table. Also: why <em>many small files</em> hurts is a follow-up — see lesson 06.
+</div>
+
+<div class="example">
+  <span class="label">Evidence you can show</span>
+  <pre><code># download one archive and inspect its column chunks
+./get.sh 2026/11/13/&lt;session-id&gt;-&lt;uuid&gt;.parquet sessions
+./spark/spark-sql.sh "DESCRIBE analytics.sessions"</code></pre>
+</div>
+
+<h2>Recall practice</h2>
+<details class="recall">
+  <summary>From memory: name the four levels of Parquet structure, outermost first.</summary>
+  <div class="answer">File → row group(s) → column chunk (one per column, per row group) → page(s), plus a footer holding schema and statistics.</div>
+</details>
+<details class="recall">
+  <summary>From memory: what does a reader gain from min/max statistics?</summary>
+  <div class="answer">It can skip whole pages or row groups without decoding them — e.g. a <code>timestamp</code> filter eliminates data before reading it.</div>
+</details>
+
+<h2>Quiz</h2>
+<div class="quiz" data-quiz='[
+ {"q":"In Parquet, where are all values of one column for a row group stored?","options":["In a single column chunk","In the file footer","Across all row groups","In a separate index file"],"correct":0,"why":"Each column of a row group becomes one contiguous column chunk."},
+ {"q":"What lives in a Parquet footer?","options":["The raw page bytes","Schema and statistics","Consumer offsets","Zstd dictionaries only"],"correct":1,"why":"Readers load schema and min/max stats first to plan what to read."},
+ {"q":"Why does zstd compress Parquet columns well?","options":["It encrypts the pages","Values of one column share types and locality","Parquet stores strings twice","Row groups are sorted automatically"],"correct":1,"why":"Homogeneous, similar values in one chunk compress far better than mixed rows."},
+ {"q":"Which column makes JSONL most expensive in this project?","options":["The role column","The message index column","The content column","The harness column"],"correct":2,"why":"Content holds full message text; columnar reads let every other reader skip it."}
+]'></div>
+
+<p class="source">Primary source: <a href="https://parquet.apache.org/docs/">Apache Parquet documentation</a> (File Format, Concepts). Repository ground truth: <code>redpanda-connect/s3-archive.yaml</code>, <code>AGENTS.md</code> (Parquet schema section).</p>
+
+<div class="warning">
+  <span class="label">Follow-up reminder</span>
+  Sketch the File → row group → column chunk → page tree from memory, then open the Parquet docs' File Format page to check.
+</div>
+
+<nav class="lesson-nav">
+  <a href="0003-topic-partition-offset.html">← Previous: Topic, Partition, Offset</a>
+  <a href="index.html" class="up">Course home</a>
+  <a href="0005-iceberg-on-nessie.html">Next: Iceberg Tables on a Nessie Catalog →</a>
+</nav>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stack Cheatsheet — m2_bigdata</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+
+<p class="kicker">Reference · printable</p>
+<h1>m2_bigdata Stack Cheatsheet</h1>
+<p class="subtitle">One page to revise the whole pipeline before the review. Facts from <code>AGENTS.md</code>, <code>docs/architecture.md</code> and <code>docs/performance.md</code>.</p>
+
+<h2>The pipeline in one line</h2>
+<div class="flow">
+  <span class="node">opencode plugin</span><span class="arrow">→</span>
+  <span class="node">Redpanda <code>sessions</code></span><span class="arrow">→</span>
+  <span class="node">Redpanda Connect</span><span class="arrow">→</span>
+  <span class="node">Parquet @ MinIO</span><span class="arrow">→</span>
+  <span class="node">Spark streaming</span><span class="arrow">→</span>
+  <span class="node">Iceberg (Nessie)</span><span class="arrow">→</span>
+  <span class="node dim">Streamlit :4000</span>
+</div>
+<div class="flow">
+  <span class="node">plugin (topic)</span><span class="arrow">→</span>
+  <span class="node">Redpanda <code>sessions</code></span><span class="arrow">→</span>
+  <span class="node">Arroyo SQL</span><span class="arrow">→</span>
+  <span class="node">topic-push SSE</span><span class="arrow">→</span>
+  <span class="node dim">HTML dashboard :4001</span>
+</div>
+
+<h2>Services, ports, credentials</h2>
+<table>
+  <thead><tr><th>Service</th><th>Port (host)</th><th>Role</th></tr></thead>
+  <tbody>
+    <tr><td>MinIO S3 API</td><td class="mono">9000</td><td>Object store (buckets <code>data</code>, <code>sessions</code>, <code>warehouse</code>)</td></tr>
+    <tr><td>MinIO console</td><td class="mono">9001</td><td>Web UI</td></tr>
+    <tr><td>Redpanda Kafka API (host)</td><td class="mono">9093</td><td><strong>The only listener usable from the host</strong></td></tr>
+    <tr><td>Redpanda Kafka API (Docker)</td><td class="mono">9092</td><td>Advertises <code>redpanda:9092</code> — unusable from host</td></tr>
+    <tr><td>Redpanda Schema Registry</td><td class="mono">8081</td><td>Schema management</td></tr>
+    <tr><td>Redpanda Admin API</td><td class="mono">9644</td><td>Broker administration</td></tr>
+    <tr><td>Redpanda Console</td><td class="mono">10080</td><td>Topics UI</td></tr>
+    <tr><td>Nessie REST</td><td class="mono">19120</td><td>Iceberg catalog (<code>/iceberg/</code>), warehouse <code>warehouse</code></td></tr>
+    <tr><td>Spark master UI</td><td class="mono">8080</td><td>Cluster UI</td></tr>
+    <tr><td>Streamlit dashboard</td><td class="mono">4000</td><td>Batch/analytical view over Iceberg</td></tr>
+    <tr><td>HTML dashboard</td><td class="mono">4001</td><td>Real-time view via SSE</td></tr>
+    <tr><td>topic-push</td><td class="mono">8090</td><td><code>POST /ingest</code>, <code>GET /events</code> (SSE)</td></tr>
+    <tr><td>Arroyo UI / API</td><td class="mono">5115</td><td>Streaming SQL pipelines</td></tr>
+    <tr><td>Docsify docs</td><td class="mono">2000</td><td>This documentation site</td></tr>
+  </tbody>
+</table>
+<p>Credentials (MinIO + Redpanda): <code>root / root-134</code>. Region <code>us-east-1</code>, endpoint <code>http://localhost:9000</code> (MinIO, not AWS).</p>
+
+<h2>Key numbers (evidence for the jury)</h2>
+<table>
+  <thead><tr><th>Fact</th><th>Value</th></tr></thead>
+  <tbody>
+    <tr><td>Connect batch</td><td>2 000 rows / 15 s, zstd compression</td></tr>
+    <tr><td>Spark trigger</td><td>10 s micro-batches</td></tr>
+    <tr><td>Iceberg partitioning</td><td><code>days(timestamp)</code> (hidden partitioning)</td></tr>
+    <tr><td>MERGE dedup key</td><td><code>(session_id, decision_node_id)</code></td></tr>
+    <tr><td>Compaction</td><td><code>rewrite_data_files</code> every 30 min, <code>local[1]</code></td></tr>
+    <tr><td>End-to-end latency</td><td>≤ 25 s (Connect 15 s + Spark 10 s bounds)</td></tr>
+    <tr><td>Objects before/after batching</td><td>528 → 1 object per 15 s window</td></tr>
+    <tr><td>Files before/after compaction</td><td>52 → 2 files</td></tr>
+    <tr><td>Row count conserved</td><td>679 → 679 (MERGE is idempotent)</td></tr>
+    <tr><td>Archive schema</td><td>17 columns, one row per decision-tree node</td></tr>
+  </tbody>
+</table>
+
+<h2>Commands</h2>
+<pre><code>docker compose up -d                      # start everything
+docker compose down                        # stop (keep volumes)
+docker compose down -v                     # DANGER: erase all data
+docker compose up -d --build documentation # rebuild docs site after docs/ change
+
+./post.sh &lt;file&gt; [bucket] [key]   # upload to MinIO
+./get.sh &lt;key&gt; [bucket] [dest]    # download from MinIO
+./spark/spark-sql.sh "SELECT ..."  # query Iceberg (analytics.sessions)</code></pre>
+
+<h2>Jury one-liners</h2>
+<ul>
+  <li><strong>Why Redpanda?</strong> Kafka-compatible broker used as the durable ingestion buffer; decouples the producer (plugin) from every consumer.</li>
+  <li><strong>Why Connect?</strong> Declarative YAML source→sink (Kafka → S3 Parquet): no code to maintain for the persistence leg.</li>
+  <li><strong>Why Parquet?</strong> Columnar, compressed, stats-rich: the dashboard reads only the columns it needs.</li>
+  <li><strong>Why Iceberg + Nessie?</strong> ACID table on top of Parquet files with Git-like versioning (commits/branches) for safe MERGE and time travel.</li>
+  <li><strong>Why two dashboards?</strong> Two query paths for two SLAs: Iceberg/Streamlit for analysis (batch), Arroyo+SSE for ≤25 s live view.</li>
+  <li><strong>Why compaction?</strong> Streaming writes create small files; rewriting them keeps query latency stable (52 → 2 files).</li>
+</ul>
+
+<footer class="colophon">Generated for the m2_bigdata M2 review · sources: AGENTS.md, docs/performance.md, docs/architecture.md</footer>
+
+</body>
+</html>

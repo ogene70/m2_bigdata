@@ -1,0 +1,53 @@
+input:
+  redpanda:
+    seed_brokers: ["redpanda:9092"]
+    topics: ["activity"]
+    consumer_group: activity-archive
+    auto_replay_nacks: true
+
+pipeline:
+  processors:
+    # Filtre PII : le titre complet est retire avant l'ecriture dans le lakehouse.
+    # Le producer a deja calcule title_hash (SHA-256) et title_preview (tronque).
+    - mapping: |
+        meta hostname = this.hostname
+        root = this
+        root.title = deleted()
+
+output:
+  aws_s3:
+    bucket: activity
+    region: us-east-1
+    endpoint: http://s3:9000
+    force_path_style_urls: true
+    credentials:
+      id: root
+      secret: root-134
+    content_type: application/x-parquet
+    path: '${! now().ts_format("2006/01/02") }/${! meta("hostname") }-${! uuid_v4() }.parquet'
+    batching:
+      count: 2000
+      period: 15s
+      processors:
+        - parquet_encode:
+            default_compression: zstd
+            default_timestamp_unit: MILLISECOND
+            schema:
+              - name: source
+                type: UTF8
+              - name: hostname
+                type: UTF8
+              - name: event_id
+                type: INT32
+              - name: timestamp
+                type: TIMESTAMP
+              - name: duration
+                type: DOUBLE
+              - name: app
+                type: UTF8
+              - name: title_hash
+                type: UTF8
+              - name: title_preview
+                type: UTF8
+              - name: afk_status
+                type: UTF8

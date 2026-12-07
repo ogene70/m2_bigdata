@@ -14,6 +14,7 @@
 
     - [Tracability](/introduction-to-bigdata/tracability.md "The tracability in Bigdata")
 
+- [Activity Watch](/activity-watch/ "Activity tracking dashboard")
 - [Redline project](/redline-project/ "The Redline project ideas")
 
     - [Ideas](/redline-project/ideas.md)

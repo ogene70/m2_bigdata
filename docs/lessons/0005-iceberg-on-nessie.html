@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>05 · Iceberg Tables on a Nessie Catalog — m2_bigdata</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+
+<p class="kicker">Lesson 05 of 6</p>
+<h1>Iceberg Tables on a Nessie Catalog</h1>
+<p class="subtitle">From loose Parquet files to an ACID table: snapshots, hidden partitioning, MERGE, and Git-like versioning.</p>
+
+<div class="objective">
+  <span class="label">Objective</span>
+  Explain what Iceberg adds over raw Parquet files, what the Nessie catalog contributes, and why the ingest job uses MERGE instead of plain INSERT.
+</div>
+
+<h2>Concept: the three layers</h2>
+<p>The <a href="https://iceberg.apache.org/docs/latest/">Iceberg documentation</a> describes a table as three cooperating layers — this is the mental model the jury will test:</p>
+<div class="flow">
+  <span class="node">Catalog (Nessie)</span><span class="arrow">→</span>
+  <span class="node">Metadata (manifests, snapshots)</span><span class="arrow">→</span>
+  <span class="node">Data files (Parquet in MinIO)</span>
+</div>
+<ul>
+  <li><strong>Data files</strong> — plain Parquet in the <code>warehouse</code> bucket. Iceberg never modifies them in place; a new commit points at a new set.</li>
+  <li><strong>Metadata</strong> — a tree that lists every file, grouped into manifests, forming a <strong>snapshot</strong>: an immutable, complete view of the table at a moment. Each commit produces a new snapshot; readers pick one snapshot and see a consistent table.</li>
+  <li><strong>Catalog</strong> — the mutable pointer to the current snapshot. Here it's <strong>Nessie</strong> (<a href="https://projectnessie.org/">projectnessie.org</a>): a transactional catalog with <em>Git-like semantics</em> — commits, branches, cross-table transactions. At <code>http://nessie:19120/iceberg/</code>, warehouse <code>warehouse</code>.</li>
+</ul>
+
+<h2>What this buys the project</h2>
+<table>
+  <thead><tr><th>Feature</th><th>Plain Parquet folder</th><th>Iceberg on Nessie</th></tr></thead>
+  <tbody>
+    <tr><td>Atomic commit of many files</td><td>No — readers can see half a load</td><td>Yes — one snapshot, all-or-nothing</td></tr>
+    <tr><td>Concurrent read during write</td><td>Torn reads</td><td>Readers keep their snapshot</td></tr>
+    <tr><td>Time travel</td><td>Manual copying</td><td><code>SELECT … AS OF</code> / Nessie commit history</td></tr>
+    <tr><td>Schema/partition changes</td><td>Rewrite everything</td><td>Metadata-only (no data rewrite)</td></tr>
+    <tr><td>Cross-table consistency</td><td>Impossible</td><td>Nessie commits span tables</td></tr>
+  </tbody>
+</table>
+
+<h2>Hidden partitioning and MERGE in this project</h2>
+<p>The table <code>analytics.sessions</code> is partitioned by <code>days(timestamp)</code>. In Iceberg this is <strong>hidden partitioning</strong>: the partition column does not exist in the data or in queries — Iceberg applies the transform at write time and prunes partitions from statistics automatically. Queries on <code>timestamp</code> just work; they also happen to be fast.</p>
+<p>The Spark streaming job (<code>spark/jobs/ingest-sessions.py</code>) does not append blindly. It runs a <strong>MERGE</strong> keyed on <code>(session_id, decision_node_id)</code>:</p>
+<pre><code>MERGE INTO analytics.sessions t
+USING new_rows s
+  ON  t.session_id = s.session_id
+  AND t.decision_node_id = s.decision_node_id
+WHEN MATCHED     THEN UPDATE SET …   -- refreshed content/status
+WHEN NOT MATCHED THEN INSERT VALUES …</code></pre>
+<p>Why MERGE and not INSERT? Streaming replays happen: a checkpoint can be re-read, a Parquet snapshot can be re-processed. MERGE makes ingestion <strong>idempotent</strong> — same rows in, same table out (the measured proof: 679 → 679 rows after re-ingestion, see lesson 06). That is what converts Kafka's at-least-once delivery into effectively-once storage.</p>
+
+<div class="jury">
+  <span class="label">Jury angle — "why Nessie instead of Hive/ Glue?"</span>
+  Nessie gives transactional, Git-like versioning on top of open formats: branches for safe experiments, commits for time travel, and a self-contained Docker service — no external warehouse of metadata. It speaks the Iceberg REST protocol, so Spark talks to it at <code>/iceberg/</code> exactly as it would to any Iceberg catalog.
+</div>
+
+<div class="warning">
+  <span class="label">Operational note</span>
+  Compaction runs (<code>rewrite_data_files</code>) but snapshot expiry and orphan removal are deliberately <em>not</em> run: with Nessie, older commits still reference those files — Nessie's own GC handles history. Knowing this "why not" shows depth.
+</div>
+
+<h2>Recall practice</h2>
+<details class="recall">
+  <summary>From memory: what three layers make up an Iceberg table?</summary>
+  <div class="answer">Catalog (Nessie, the mutable pointer), metadata (manifests and snapshots), and data files (Parquet objects in MinIO).</div>
+</details>
+<details class="recall">
+  <summary>From memory: what does "hidden partitioning" mean, and why does the project use it?</summary>
+  <div class="answer">The partition transform (<code>days(timestamp)</code>) lives in metadata, not in the data or query — writers partition automatically and readers get pruning without writing partition-aware SQL.</div>
+</details>
+<details class="recall">
+  <summary>From memory: why is MERGE required for correct streaming ingest here?</summary>
+  <div class="answer">Because re-delivery/replay is possible (at-least-once); MERGE on <code>(session_id, decision_node_id)</code> deduplicates so re-processing changes nothing — idempotent ingestion.</div>
+</details>
+
+<h2>Quiz</h2>
+<div class="quiz" data-quiz='[
+ {"q":"What is a snapshot in Iceberg?","options":["A backup copied to another bucket","An immutable set of files that is one table version","A compressed cache in memory","A Kafka consumer group offset"],"correct":1,"why":"Each commit yields a new snapshot; readers pin one and see a consistent table."},
+ {"q":"What does the catalog do in the three layers?","options":["Compresses the data files","Sorts rows inside row groups","Points at the current table state","Runs the SQL queries"],"correct":2,"why":"The catalog holds the mutable pointer; Nessie implements it transactionally."},
+ {"q":"With hidden partitioning, where does the partition column live?","options":["In every data file","In metadata only","In the Kafka key","In the query itself"],"correct":1,"why":"Iceberg stores the transform in metadata and applies it on write."},
+ {"q":"Which commit operation gives Git-like branches and history?","options":["The MinIO policy","The Redpanda topic config","The Nessie catalog","The zstd codec"],"correct":2,"why":"Nessie is a transactional catalog with Git-inspired version control."}
+]'></div>
+
+<p class="source">Primary sources: <a href="https://iceberg.apache.org/docs/latest/">Apache Iceberg documentation</a>, <a href="https://projectnessie.org/">Project Nessie</a>. Repository ground truth: <code>spark/jobs/ingest-sessions.py</code>, <code>AGENTS.md</code> (iceberg-ingest section).</p>
+
+<div class="warning">
+  <span class="label">Follow-up reminder</span>
+  Draw the three layers from memory and mark which one is mutable. If you can also explain why snapshot expiry is off — you are ready for the strongest version of this question.
+</div>
+
+<nav class="lesson-nav">
+  <a href="0004-parquet-columnar.html">← Previous: Parquet and the Columnar Advantage</a>
+  <a href="index.html" class="up">Course home</a>
+  <a href="0006-small-files-performance.html">Next: Small Files and Performance Tuning →</a>
+</nav>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>01 · Journey of One Message — m2_bigdata</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+
+<p class="kicker">Lesson 01 of 6</p>
+<h1>Journey of One Message</h1>
+<p class="subtitle">The map of the whole project: follow one session row from the opencode plugin to both dashboards.</p>
+
+<div class="objective">
+  <span class="label">Objective</span>
+  By the end, you can narrate the end-to-end path of a single message in under two minutes — naming every service, what it does, and why it is there.
+</div>
+
+<h2>The problem the project solves</h2>
+<p>Every chat session in opencode produces a transcript: messages, tool calls, reasoning steps. The project archives that transcript as structured rows and serves it two ways — a <strong>fast path</strong> (live view while the session runs) and a <strong>deep path</strong> (queryable table for analysis). The architecture question a jury asks is: <em>why not just write a JSON file?</em></p>
+<p>A JSON file answers only one reader at a time, has no schema evolution, no concurrent readers, no versioning, and no way to run SQL over ten thousand sessions. So the project uses a streaming pipeline into an object store, then an open table format on top.</p>
+
+<h2>The two paths</h2>
+
+<h3>Deep path (source of truth)</h3>
+<div class="flow">
+  <span class="node">opencode plugin</span><span class="arrow">→</span>
+  <span class="node">Redpanda <code>sessions</code></span><span class="arrow">→</span>
+  <span class="node">Redpanda Connect</span><span class="arrow">→</span>
+  <span class="node">Parquet @ MinIO</span><span class="arrow">→</span>
+  <span class="node">Spark streaming</span><span class="arrow">→</span>
+  <span class="node">Iceberg (Nessie)</span><span class="arrow">→</span>
+  <span class="node dim">Streamlit :4000</span>
+</div>
+<ol>
+  <li><strong>Plugin</strong> (<code>.opencode/plugins/session-archive.js</code> + <code>.opencode/lib/session-archive.mjs</code>): reads the transcript, builds one row per decision-tree node (17 columns), publishes each row as a JSON message to topic <code>sessions</code>, keyed by <code>session_id</code>.</li>
+  <li><strong>Redpanda</strong>: the durable buffer. Producers and consumers never touch each other — if Spark is down, messages wait safely in the topic.</li>
+  <li><strong>Redpanda Connect</strong> (<code>redpanda-connect/s3-archive.yaml</code>): a declarative YAML pipeline that batches up to 2 000 rows or 15 s, compresses with zstd, and writes Parquet files to the <code>sessions</code> bucket under <code>YYYY/MM/DD/&lt;session-id&gt;-&lt;uuid&gt;.parquet</code>.</li>
+  <li><strong>Spark structured streaming</strong> (<code>spark/jobs/ingest-sessions.py</code>): reads new Parquet snapshots every 10 s and MERGEs them into the Iceberg table <code>analytics.sessions</code>, deduplicated on <code>(session_id, decision_node_id)</code>.</li>
+  <li><strong>Streamlit (:4000)</strong>: reads Iceberg — the analytical dashboard.</li>
+</ol>
+
+<h3>Fast path (live view)</h3>
+<div class="flow">
+  <span class="node">plugin + topic-extractor</span><span class="arrow">→</span>
+  <span class="node">Redpanda <code>sessions</code></span><span class="arrow">→</span>
+  <span class="node">Arroyo <code>session-topics</code></span><span class="arrow">→</span>
+  <span class="node">topic-push (SSE)</span><span class="arrow">→</span>
+  <span class="node dim">HTML dashboard :4001</span>
+</div>
+<p>The same topic feeds a second consumer: an <strong>Arroyo</strong> streaming-SQL pipeline (<code>arroyo/pipeline.sql</code>) filters <code>role='user' AND topic&lt;&gt;''</code> and POSTs to <code>topic-push</code> (<code>:8090</code>), which fans out over Server-Sent Events to the HTML dashboard (<code>:4001</code>). No Iceberg, no Spark — just streaming SQL, so latency stays ≤ 25 s.</p>
+
+<div class="jury">
+  <span class="label">Jury angle</span>
+  "Why two paths?" → Two service-level objectives: the analytical dashboard needs <em>correct, deduplicated, compactable history</em> (Iceberg); the live dashboard needs <em>low latency</em> (Arroyo + SSE). One buffer (Redpanda) feeds both — that is exactly what a log is for.
+</div>
+
+<h2>Project example: one concrete row</h2>
+<p>You ran <code>./post.sh report.pdf</code> in a session. The plugin emits rows like:</p>
+<pre><code>session_id = 20261113-101530-a7f29587c3d1
+decision_node_id = 42, decision_parent_id = 41
+decision_node_type = "tool",  tool_name = "shell"
+decision_status = "completed"
+content = "bash: ./post.sh report.pdf"
+topic   = ""            # only set on user rows</code></pre>
+<p>That row becomes one Kafka message → part of a Parquet row group → one Iceberg data file (after compaction) → one bar in the Streamlit dashboard and, if it were a user message with a topic, one line in the live HTML timeline.</p>
+
+<h2>Recall practice</h2>
+<details class="recall">
+  <summary>From memory: name the six hops of the deep path in order.</summary>
+  <div class="answer">Plugin → Redpanda topic <code>sessions</code> → Redpanda Connect → Parquet in MinIO <code>sessions</code> bucket → Spark streaming → Iceberg <code>analytics.sessions</code> → (Streamlit reads it).</div>
+</details>
+<details class="recall">
+  <summary>From memory: why is Redpanda in the middle instead of the plugin writing to MinIO directly?</summary>
+  <div class="answer">Decoupling and durability: the broker buffers messages so producers never wait for consumers, multiple consumers (Connect, Arroyo) read the same stream independently, and a crash downstream loses nothing.</div>
+</details>
+
+<h2>Quiz</h2>
+<div class="quiz" data-quiz='[
+ {"q":"Which component turns Kafka messages into Parquet files on S3?","options":["Spark structured streaming","Redpanda Connect","The Arroyo pipeline","The opencode plugin"],"correct":1,"why":"Connect is the declarative source-to-sink pipeline configured in redpanda-connect/s3-archive.yaml."},
+ {"q":"What deduplicates rows when Spark ingests them into Iceberg?","options":["Ordering by timestamp","A zstd checksum","The MERGE key session and node","Re-reading the Kafka log"],"correct":2,"why":"MERGE on (session_id, decision_node_id) makes re-ingestion idempotent."},
+ {"q":"Which path serves the live HTML dashboard on port 4001?","options":["Spark reading Iceberg tables","MinIO presigned URLs","Arroyo streaming SQL via SSE","Nessie REST commits"],"correct":2,"why":"Arroyo filters the sessions topic and pushes to topic-publish, which fans out over SSE."}
+]'></div>
+
+<p class="source">Primary source: <a href="https://kafka.apache.org/intro">Apache Kafka — Introduction</a> (event streaming model). Repository ground truth: <code>AGENTS.md</code>, <code>docs/architecture.md</code>.</p>
+
+<div class="warning">
+  <span class="label">Follow-up reminder</span>
+  Bookmarks are not learning. Tomorrow, narrate this path out loud from an empty page — then check against the <a href="../reference/stack-cheatsheet.html">cheatsheet</a>.
+</div>
+
+<nav class="lesson-nav">
+  <span></span>
+  <a href="index.html" class="up">Course home</a>
+  <a href="0002-buckets-objects-keys.html">Next: Buckets, Objects and Keys →</a>
+</nav>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

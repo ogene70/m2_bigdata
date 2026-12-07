@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>06 · Small Files and Performance Tuning — m2_bigdata</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+
+<p class="kicker">Lesson 06 of 6</p>
+<h1>Small Files and Performance Tuning</h1>
+<p class="subtitle">The most likely jury probe: "streaming creates millions of tiny files — what did you do about it?" Measured answers from <code>docs/performance.md</code>.</p>
+
+<div class="objective">
+  <span class="label">Objective</span>
+  Explain why small files are the classic streaming-on-lake failure, walk through each tuning lever this project pulled, and quote the before/after numbers as evidence.
+</div>
+
+<h2>Concept: why small files kill lakehouse performance</h2>
+<p>Every file has fixed overhead: an open + list + plan per file, footer reads, per-file metadata. A streaming writer that flushes on a timer produces many tiny files — and a query over one partition then performs hundreds of opens to read a few rows. The damage shows up in <strong>planning time</strong> (file lists, manifest evaluation) and <strong>open overhead</strong>, not in bytes scanned. In Iceberg it compounds: tiny files bloat manifests, slowing every snapshot read.</p>
+
+<h2>The two levers (with real numbers)</h2>
+
+<h3>Lever 1 — batch at the writer: Redpanda Connect</h3>
+<p><code>redpanda-connect/s3-archive.yaml</code> writes Parquet snapshots in batches of <strong>up to 2 000 rows or 15 s</strong>, zstd-compressed, instead of one file per row or per tiny interval.</p>
+<table>
+  <thead><tr><th>Metric</th><th>Before</th><th>After</th></tr></thead>
+  <tbody>
+    <tr><td>Objects written per 15 s window</td><td>528</td><td><strong>1</strong></td></tr>
+    <tr><td>Compression</td><td>none / per-file</td><td>zstd per batch</td></tr>
+  </tbody>
+</table>
+
+<h3>Lever 2 — compact at the table: Spark maintenance</h3>
+<p><code>spark/jobs/maintain-sessions.py</code> runs <code>rewrite_data_files</code> every <strong>30 minutes</strong> (in <code>local[1]</code> so it never steals cluster cores), merging small files into fewer large ones:</p>
+<table>
+  <thead><tr><th>Metric</th><th>Before</th><th>After</th></tr></thead>
+  <tbody>
+    <tr><td>Data files (hot partition)</td><td>52</td><td><strong>2</strong></td></tr>
+    <tr><td>Rows</td><td>679</td><td><strong>679</strong> (conserved — proof of correctness)</td></tr>
+  </tbody>
+</table>
+
+<h3>Lever 3 — size the micro-batches: Spark trigger</h3>
+<p><code>iceberg-ingest</code> uses a <strong>10 s trigger</strong> and partitioning by <code>days(timestamp)</code>: large enough batches to coalesce work, small enough to keep latency bounded.</p>
+
+<div class="objective" style="background:#eef2f7;border-left-color:#34618e">
+  <span class="label" style="color:#34618e">Latency budget (≤ 25 s)</span>
+  Connect batching (≤ 15 s) + Spark trigger (≤ 10 s) = bounded end-to-end latency of at most ~25 s on the deep path; the live path bypasses both and stays sub-second through Arroyo + SSE. Two SLAs, one buffer.
+</div>
+
+<h2>Why this is exactly the right jury answer</h2>
+<div class="jury">
+  <span class="label">Structure of the answer</span>
+  <ol style="margin:.3rem 0 0;padding-left:1.2rem">
+    <li><strong>Name the failure mode:</strong> streaming writers produce small files → planning and open overhead explode.</li>
+    <li><strong>Show where you fought it:</strong> at the <em>writer</em> (Connect batching, 528 → 1 objects) and at the <em>table</em> (Spark compaction, 52 → 2 files).</li>
+    <li><strong>Prove correctness:</strong> rows conserved 679 → 679 — compaction rewrote files, not data.</li>
+    <li><strong>State the trade-off:</strong> batching and 10 s triggers are what bound latency at ≤ 25 s; compaction runs every 30 min off the hot path in <code>local[1]</code>.</li>
+    <li><strong>Show restraint:</strong> no snapshot expiry / orphan removal — Nessie GC owns history.</li>
+  </ol>
+</div>
+
+<h2>Where each lever lives</h2>
+<pre><code>redpanda-connect/s3-archive.yaml   # batching: 2000 rows / 15 s / zstd
+spark/jobs/ingest-sessions.py      # trigger 10 s, MERGE, days(timestamp)
+spark/jobs/maintain-sessions.py    # rewrite_data_files every 30 min
+docs/performance.md                # full before/after measurement tables</code></pre>
+
+<h2>Recall practice</h2>
+<details class="recall">
+  <summary>From memory: what are the two independent places the project fights small files, and what is each number?</summary>
+  <div class="answer">At the writer: Connect batching → 528 → 1 object per 15 s window. At the table: Spark <code>rewrite_data_files</code> every 30 min → 52 → 2 files, rows conserved 679 → 679.</div>
+</details>
+<details class="recall">
+  <summary>From memory: why is the ≤ 25 s latency bound a <em>design</em> result, not an accident?</summary>
+  <div class="answer">It is the sum of the two deliberate buffers: Connect flushes at most every 15 s and Spark starts a micro-batch at most every 10 s — worst case adds to ~25 s; the live path skips both.</div>
+</details>
+
+<h2>Quiz</h2>
+<div class="quiz" data-quiz='[
+ {"q":"What is the main cost of thousands of tiny data files?","options":["Disk space used twice","Query planning and file-open overhead","Wrong query results","Kafka offset loss"],"correct":1,"why":"Per-file metadata and opens dominate; bytes scanned may stay tiny."},
+ {"q":"Which setting reduced objects from 528 to 1 per window?","options":["Spark compaction","Connect batching of 2000 rows","Nessie branching","SSE fan-out"],"correct":1,"why":"Batching at the writer means one Parquet snapshot per flush instead of hundreds."},
+ {"q":"Why does row count stay 679 after compaction?","options":["Rows are deleted first","Files are merged, data is untouched","The query is approximate","Compaction runs on Kafka"],"correct":1,"why":"rewrite_data_files rewrites the same rows into fewer files — proof of correctness."},
+ {"q":"Why does compaction run in local[1]?","options":["It cannot use the cluster","To avoid stealing cluster cores","To bypass Iceberg","To skip zstd"],"correct":1,"why":"Maintenance is background work; a single local core keeps hot queries fast."}
+]'></div>
+
+<p class="source">Primary sources: <a href="https://spark.apache.org/docs/latest/structured-streaming-programming-guide.html">Spark Structured Streaming Programming Guide</a> (triggers, batch sizing), <a href="https://docs.redpanda.com/redpanda-connect/">Redpanda Connect documentation</a>. Measurement ground truth: <code>docs/performance.md</code>.</p>
+
+<div class="warning">
+  <span class="label">Follow-up reminder</span>
+  Final rehearsal: narrate all six lessons from the cheatsheet with the page closed. Every number you say aloud (528→1, 52→2, 679→679, 10 s, 15 s, 30 min, ≤25 s) should come out without looking.
+</div>
+
+<nav class="lesson-nav">
+  <a href="0005-iceberg-on-nessie.html">← Previous: Iceberg on Nessie</a>
+  <a href="index.html" class="up">Course home</a>
+  <span></span>
+</nav>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

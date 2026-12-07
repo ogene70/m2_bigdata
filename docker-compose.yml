@@ -136,6 +136,9 @@ services:
         mc mb -p local/sessions >/dev/null 2>&1 || true
         mc mb -p local/warehouse >/dev/null 2>&1 || true
         mc mb -p local/data >/dev/null 2>&1 || true
+        mc mb -p local/activity >/dev/null 2>&1 || true
+        mc mb -p local/aw-watcher-window_NenouX >/dev/null 2>&1 || true
+        mc mb -p local/aw-watcher-afk_NenouX >/dev/null 2>&1 || true
         echo "buckets ready"
     restart: "no"
 
@@ -294,9 +297,80 @@ services:
       minio-init:
         condition: service_completed_successfully
 
+  activity-producer:
+    build: ./activity-watch/producer
+    container_name: m2-bigdata-activity-producer
+    restart: unless-stopped
+    environment:
+      AW_BASE_URL: "http://host.docker.internal:5600"
+      REDPANDA_BROKERS: "redpanda:9092"
+      MINIO_ENDPOINT: "s3:9000"
+      MINIO_ACCESS_KEY: "root"
+      MINIO_SECRET_KEY: "root-134"
+      POLL_INTERVAL: "30"
+      STATE_FILE: "/data/state.json"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - activity-producer-state:/data
+    depends_on:
+      redpanda:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+
+  redpanda-connect-activity:
+    build: ./redpanda-connect
+    container_name: m2-bigdata-redpanda-connect-activity
+    restart: unless-stopped
+    entrypoint: ["/redpanda-connect"]
+    command: ["run", "/config/activity-archive.yaml"]
+    depends_on:
+      redpanda:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+
+  iceberg-ingest-activity:
+    build: ./spark
+    pull_policy: build
+    container_name: m2-bigdata-iceberg-ingest-activity
+    restart: unless-stopped
+    command:
+      - /bin/bash
+      - -c
+      - 'until (echo > /dev/tcp/spark-master/7077) 2>/dev/null; do echo "waiting for spark-master..."; sleep 2; done; exec /opt/spark/bin/spark-submit --master spark://spark-master:7077 --name "Activity ingest" /opt/spark/jobs/ingest-activity.py'
+    environment:
+      <<: *spark-env
+    depends_on:
+      spark-master:
+        condition: service_started
+      nessie:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+
+  dashboard-activity:
+    build: ./dashboard-activity
+    container_name: m2-bigdata-dashboard-activity
+    restart: unless-stopped
+    ports:
+      - "4002:8501"
+    environment:
+      MINIO_ENDPOINT: s3:9000
+      MINIO_ACCESS_KEY: root
+      MINIO_SECRET_KEY: root-134
+      NESSIE_URI: http://nessie:19120/iceberg/
+      NESSIE_WAREHOUSE: warehouse
+      DASHBOARD_REFRESH_SECONDS: "5"
+    depends_on:
+      - s3
+      - nessie
+
 volumes:
   s3-data:
   nessie-data:
   redpanda-data:
   arroyo-data:
+  activity-producer-state:
 

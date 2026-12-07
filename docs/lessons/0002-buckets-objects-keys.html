@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>02 · Buckets, Objects and Keys — m2_bigdata</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+
+<p class="kicker">Lesson 02 of 6</p>
+<h1>Buckets, Objects and Keys</h1>
+<p class="subtitle">How MinIO stores everything, and why the object-key convention is part of the design.</p>
+
+<div class="objective">
+  <span class="label">Objective</span>
+  Explain the S3 storage model (bucket / object / key), locate every file of the project in it, and defend the date-partitioned key convention.
+</div>
+
+<h2>Concept: the S3 model</h2>
+<p>MinIO is an S3-compatible <strong>object store</strong>. Unlike a filesystem, it has no real directories and no in-place modification:</p>
+<table>
+  <thead><tr><th>Term</th><th>Meaning</th><th>In this project</th></tr></thead>
+  <tbody>
+    <tr><td><strong>Bucket</strong></td><td>A flat namespace for objects; the top-level unit of isolation and access control.</td><td><code>data</code>, <code>sessions</code>, <code>warehouse</code> — created automatically by <code>minio-init</code></td></tr>
+    <tr><td><strong>Object</strong></td><td>An immutable blob: write it once, overwrite to replace, never edit in place.</td><td>Each Parquet archive file, each Iceberg data file</td></tr>
+    <tr><td><strong>Key</strong></td><td>The full address of the object inside the bucket — looks like a path, but is just a string.</td><td><code>2026/11/13/20261113-101530-a7f29587c3d1-daf63846-749c-4f20-8877-7be41deea23f.parquet</code></td></tr>
+  </tbody>
+</table>
+<p>Key points a jury may probe:</p>
+<ul>
+  <li><strong>No directories.</strong> <code>2026/11/13/…</code> is a key <em>prefix</em>; tools only simulate folders. This matters because listing by prefix is how Spark finds a day's files efficiently.</li>
+  <li><strong>Immutability.</strong> Connect never rewrites a Parquet object — it writes a new one. Immutability is what makes retries safe and what makes small-file compaction a separate step.</li>
+  <li><strong>Credentials:</strong> <code>root / root-134</code>, endpoint <code>http://localhost:9000</code>, region <code>us-east-1</code> — it's MinIO, never an AWS endpoint.</li>
+</ul>
+
+<h2>Project example: who writes which key</h2>
+<table>
+  <thead><tr><th>Writer</th><th>Bucket</th><th>Key pattern</th></tr></thead>
+  <tbody>
+    <tr><td>Redpanda Connect (<code>s3-archive.yaml</code>)</td><td class="mono">sessions</td><td class="mono">YYYY/MM/DD/&lt;session-id&gt;-&lt;uuid&gt;.parquet</td></tr>
+    <tr><td>Spark <code>iceberg-ingest</code></td><td class="mono">warehouse</td><td class="mono">…/analytics/sessions/data/*.parquet + metadata/</td></tr>
+    <tr><td>You, manually (<code>post.sh</code>)</td><td class="mono">data</td><td>source filename (or explicit key)</td></tr>
+  </tbody>
+</table>
+<p>Why the <code>YYYY/MM/DD/</code> prefix? It is <strong>date partitioning at the storage level</strong>: everything for one day lists under one prefix, and readers can prune. Why the <code>-&lt;uuid&gt;</code> suffix? Batches can span sessions and retries can repeat, so a random suffix makes collisions impossible. The date comes from the message timestamp — so keys are deterministic in structure, unique in content.</p>
+
+<div class="example">
+  <span class="label">Try it</span>
+  <pre><code>./post.sh docs/architecture.md data tmp/architecture.md   # upload
+./get.sh  tmp/architecture.md data architecture-copy.md   # download
+# then browse the MinIO console at http://localhost:9001</code></pre>
+  Always prefer <code>post.sh</code> / <code>get.sh</code> over hand-written S3 clients — they already handle signing and bucket creation.
+</div>
+
+<h2>Why not a filesystem?</h2>
+<p>Because the consumers are distributed: Spark workers, Dashboards and Connect containers all need concurrent access to the same files. An object store gives them one addressable, versionable, HTTP-reachable location — and keeps the source of truth outside any single container's filesystem, so <code>docker compose down</code> never loses the data (only <code>down -v</code> does).</p>
+
+<div class="jury">
+  <span class="label">Jury angle</span>
+  "Why three buckets?" → <code>sessions</code> holds raw streaming archives (append-only input), <code>warehouse</code> holds Iceberg table data + metadata (owned by Spark/Nessie), <code>data</code> is the general-purpose bucket for ad-hoc uploads. Separation keeps lifecycles and access rules independent — and the rules forbid ever mixing archives into <code>data</code>.
+</div>
+
+<h2>Recall practice</h2>
+<details class="recall">
+  <summary>From memory: what is the difference between a bucket and a key?</summary>
+  <div class="answer">The bucket is the namespace (container); the key is the object's full address string within it. Keys can contain slashes, but they do not create directories.</div>
+</details>
+<details class="recall">
+  <summary>From memory: why does every archive key end with a UUID?</summary>
+  <div class="answer">To make keys collision-proof: batches may span sessions or be retried, and object stores have no uniqueness check beyond the key itself — a different key means a different object, always.</div>
+</details>
+
+<h2>Quiz</h2>
+<div class="quiz" data-quiz='[
+ {"q":"In the S3 model, what does the key of an object represent?","options":["A permission attached to it","A full address string in a bucket","A checksum of its content","A folder created on disk"],"correct":1,"why":"Keys are flat strings; slashes only look like folders to listing tools."},
+ {"q":"Why can object stores not be edited in place?","options":["Compression forbids it","Objects are immutable by design","Keys cannot contain dots","Buckets are read-only"],"correct":1,"why":"Write-once replace-once semantics keep every version recoverable and retries safe."},
+ {"q":"What does the date prefix YYYY/MM/DD give you in this project?","options":["Transactional ACID guarantees","Schema evolution for Parquet","Efficient listing and pruning by day","Automatic file compaction"],"correct":2,"why":"Listing a prefix returns one day s files; readers prune by not listing the rest."}
+]'></div>
+
+<p class="source">Primary source: <a href="https://min.io/docs/minio/container/index.html">MinIO container documentation</a>. Repository ground truth: <code>AGENTS.md</code> (storage layout, object key convention), <code>redpanda-connect/s3-archive.yaml</code>.</p>
+
+<div class="warning">
+  <span class="label">Follow-up reminder</span>
+  Open the MinIO console (:9001) and find one real archive file whose key you can predict from the session id alone.
+</div>
+
+<nav class="lesson-nav">
+  <a href="0001-journey-of-one-message.html">← Previous: Journey of One Message</a>
+  <a href="index.html" class="up">Course home</a>
+  <a href="0003-topic-partition-offset.html">Next: Topic, Partition, Offset →</a>
+</nav>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>03 · Topic, Partition, Offset, Consumer Group — m2_bigdata</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+
+<p class="kicker">Lesson 03 of 6</p>
+<h1>Topic, Partition, Offset, Consumer Group</h1>
+<p class="subtitle">The four words that explain everything about the <code>sessions</code> topic — and the classic jury questions they unlock.</p>
+
+<div class="objective">
+  <span class="label">Objective</span>
+  Define the four core Kafka concepts precisely, place them on the project's actual <code>sessions</code> topic, and answer "what happens when a consumer dies?" without notes.
+</div>
+
+<h2>The concepts</h2>
+<p>From the <a href="https://kafka.apache.org/intro">Kafka introduction</a>: a <strong>topic</strong> is a named stream of records. A topic is split into <strong>partitions</strong> — the unit of parallelism. Each record within a partition gets an increasing <strong>offset</strong>. Consumers form <strong>consumer groups</strong> so the group as a whole processes every record exactly once while members come and go.</p>
+
+<table>
+  <thead><tr><th>Concept</th><th>Precise definition</th><th>In this project</th></tr></thead>
+  <tbody>
+    <tr><td><strong>Topic</strong></td><td>Named append-only log, the unit of pub/sub.</td><td><code>sessions</code> — one JSON message per archive row</td></tr>
+    <tr><td><strong>Partition</strong></td><td>Ordered, replayable shard of a topic; order is guaranteed <em>only within</em> one.</td><td>Messages are keyed by <code>session_id</code>, so all rows of a session land on the same partition → per-session ordering</td></tr>
+    <tr><td><strong>Offset</strong></td><td>Monotonic index of a record inside its partition; the consumer's cursor.</td><td>Stored by Connect (and Spark) so restarts resume exactly where they stopped</td></tr>
+    <tr><td><strong>Consumer group</strong></td><td>Named set of consumers that splits partitions among its members.</td><td><code>redpanda-connect-archive</code> and Arroyo are <em>separate</em> groups → each gets a full copy of the stream</td></tr>
+  </tbody>
+</table>
+
+<h2>Project example: two readers, one log</h2>
+<div class="flow">
+  <span class="node">producer: plugin</span><span class="arrow">→</span>
+  <span class="node dim">topic <code>sessions</code> (key = session_id)</span>
+</div>
+<div class="flow" style="margin-left:1rem">
+  <span class="arrow">↳</span><span class="node">group A: Redpanda Connect</span><span class="arrow">→</span><span class="node">Parquet in MinIO</span>
+</div>
+<div class="flow" style="margin-left:1rem">
+  <span class="arrow">↳</span><span class="node">group B: Arroyo pipeline</span><span class="arrow">→</span><span class="node">live dashboard</span>
+</div>
+<p>Each consumer group reads the topic independently from its own offsets. If the HTML dashboard goes down, the analytical path is untouched — and neither consumer can block the producer. That is the whole value of putting Redpanda in the middle (lesson 01).</p>
+
+<h2>The three predictable questions</h2>
+<div class="jury">
+  <span class="label">Jury angle 1 — "Why key by session_id?"</span>
+  Kafka guarantees order only within a partition. Keying by session keeps one session's rows in order and in one place, which is exactly what the MERGE later needs.
+</div>
+<div class="jury">
+  <span class="label">Jury angle 2 — "What if a consumer crashes?"</span>
+  The group's coordinator reassigns its partitions to surviving members; the new reader resumes from the last committed offset — so at-least-once delivery, plus MERGE dedup downstream = effectively-once storage.
+</div>
+<div class="jury">
+  <span class="label">Jury angle 3 — "9092 or 9093?"</span>
+  From the host: <code>localhost:9093</code> (EXTERNAL listener). <code>9092</code> advertises <code>redpanda:9092</code>, a Docker-internal name unresolvable from the host. Inside Docker: <code>redpanda:9092</code>. This is the repo's documented gotcha — knowing it shows you actually ran the stack.
+</div>
+
+<div class="warning">
+  <span class="label">Gotcha</span>
+  "Exactly once" is only true end-to-end because two mechanisms combine: <em>idempotent storage</em> (MERGE on <code>(session_id, decision_node_id)</code>) and durable offsets. Neither alone is enough; Kafka's delivery to a group is at-least-once by default.
+</div>
+
+<h2>Recall practice</h2>
+<details class="recall">
+  <summary>From memory: where is order guaranteed — across a topic, or within one partition?</summary>
+  <div class="answer">Only within one partition. Across partitions of a topic there is no total order, which is why the message key matters.</div>
+</details>
+<details class="recall">
+  <summary>From memory: why do Connect and Arroyo both see every message instead of splitting them?</summary>
+  <div class="answer">They are in different consumer groups. Partitions are split <em>within</em> a group; each group gets its own full copy of the stream.</div>
+</details>
+
+<h2>Quiz</h2>
+<div class="quiz" data-quiz='[
+ {"q":"What does an offset identify?","options":["The size of a record","A position of a record in a partition","The schema of a topic","The count of group members"],"correct":1,"why":"Offsets are the monotonically increasing cursor within one partition."},
+ {"q":"How many consumer groups read a topic independently?","options":["Exactly one only","One per partition","As many as are configured","At most two ever"],"correct":2,"why":"Each group consumes a full copy; the count is just configuration."},
+ {"q":"What does keying messages by session_id buy you?","options":["Compression of the log","Faster disk on the broker","Order within the session","Automatic topic deletion"],"correct":2,"why":"Same key goes to the same partition, preserving per-session order."},
+ {"q":"Which host listener works for Kafka clients?","options":["localhost 9093 external","localhost 9092 always","redpanda 9093 external","redpanda 9092 always"],"correct":0,"why":"9092 advertises the Docker-internal name redpanda:9092, unreachable from the host."}
+]'></div>
+
+<p class="source">Primary source: <a href="https://kafka.apache.org/intro">Apache Kafka — Introduction</a>. Repository ground truth: <code>AGENTS.md</code> (Redpanda section, gotchas), <code>redpanda-connect/s3-archive.yaml</code>, <code>arroyo/pipeline.sql</code>.</p>
+
+<div class="warning">
+  <span class="label">Follow-up reminder</span>
+  Draw the two consumer groups from memory on a blank page. If you forget who commits offsets, re-read the "three predictable questions" before the review.
+</div>
+
+<nav class="lesson-nav">
+  <a href="0002-buckets-objects-keys.html">← Previous: Buckets, Objects and Keys</a>
+  <a href="index.html" class="up">Course home</a>
+  <a href="0004-parquet-columnar.html">Next: Parquet and the Columnar Advantage →</a>
+</nav>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>
