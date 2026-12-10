@@ -1,0 +1,8 @@
+version: 2
+
+sources:
+  - name: activity
+    schema: analytics
+    tables:
+      - name: activity
+        description: "ActivityWatch events ingested into the Iceberg lakehouse."

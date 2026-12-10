@@ -59,6 +59,7 @@ Credentials (MinIO + Redpanda): `root` / `root-134`.
 ## Sections
 
 - [Project architecture](/architecture.md) — services, data flow, storage layout and endpoints.
+- [dbt transformations](/dbt.md) — tested ActivityWatch transformations for Iceberg.
 - [Real-time dashboard](/real-time-dashboard.md) — the HTML timeline of conversation subjects: UI, SSE contract, topic-push API and Arroyo pipeline.
 - [Performance](/performance.md) — the archival pipeline optimisation: the problem, the initial state (measured), the changes and their measured effect.
 - [The Bigdata](/introduction-to-bigdata/) — background on storage, distributed compute and traceability.

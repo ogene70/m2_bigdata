@@ -51,6 +51,13 @@ docker compose up -d
 
 Dashboard : http://localhost:4002
 
+## Transformations dbt
+
+Le projet dbt dédié est dans `activity-watch/dbt/`. Il lit `analytics.activity`
+et produit les modèles `daily_app_usage`, `window_usage` et `daily_afk_summary`.
+L'extension VS Code Power User for dbt est configurée pour ouvrir ce projet dans
+le service Docker `dbt` via **Dev Containers: Reopen in Container**.
+
 ## Tests
 
 ```bash

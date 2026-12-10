@@ -1,0 +1,8 @@
+services:
+  dbt:
+    environment:
+      DBT_PROFILES_DIR: /usr/app/profiles
+    command:
+      - /bin/bash
+      - -c
+      - 'for i in $(seq 1 60); do if (echo > /dev/tcp/spark-thrift/10000) >/dev/null 2>&1; then break; fi; echo "waiting for Spark Thrift..."; sleep 2; done; if ! (echo > /dev/tcp/spark-thrift/10000) >/dev/null 2>&1; then echo "Spark Thrift did not become available" >&2; exit 1; fi; dbt deps --profiles-dir /usr/app/profiles && dbt build --profiles-dir /usr/app/profiles && exec sleep infinity'

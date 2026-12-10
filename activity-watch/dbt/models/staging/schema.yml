@@ -1,0 +1,18 @@
+version: 2
+
+models:
+  - name: stg_activity
+    description: "Normalized ActivityWatch window and AFK events."
+    columns:
+      - name: timestamp
+        tests:
+          - not_null
+      - name: hostname
+        tests:
+          - not_null
+      - name: source
+        tests:
+          - not_null
+      - name: event_id
+        tests:
+          - not_null

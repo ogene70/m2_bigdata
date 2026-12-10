@@ -2,6 +2,8 @@
 
 - [Project architecture](/architecture.md "The project's architecture")
 
+- [dbt transformations](/dbt.md "SQL transformations and tests for Iceberg")
+
 - [Real-time dashboard](/real-time-dashboard.md "Live conversation subjects from Redpanda and Arroyo")
 
 - [Performance](/performance.md "Archival pipeline optimisation: problem, initial state, solutions")

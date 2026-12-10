@@ -84,6 +84,8 @@ flowchart LR
 | `spark-master` | `./spark` | `m2-bigdata-spark-master` | `8080`, `7077` | Spark standalone master |
 | `spark-worker` | `./spark` | (scaled, default 1; `start.sh` uses 3) | — | Spark workers (4 cores / 4 GB each) |
 | `spark-connect` | `./spark` | `m2-bigdata-spark-connect` | `15002` | Spark Connect gRPC server |
+| `spark-thrift` | `./spark` | `m2-bigdata-spark-thrift` | `10000` | Spark SQL Thrift endpoint for dbt |
+| `dbt` | `./activity-watch/dbt` | `m2-bigdata-dbt` | — | Builds and tests ActivityWatch models against `iceberg.analytics.activity` |
 | `documentation` | `./docs` | `m2_bigdata-documentation-1` | `2000 → 80` | Docsify documentation site (nginx) |
 
 Shared environment anchor (`x-spark-env`): `ICEBERG_VERSION=1.11.0`, `AWS_REGION=us-east-1`.
@@ -308,6 +310,7 @@ flowchart TD
 | Batch/SQL compute | Apache Spark 3.5.4 (standalone, Java 17) |
 | Iceberg ingestion | Spark structured streaming (`iceberg-ingest`: Parquet → Iceberg) |
 | Remote compute API | Spark Connect (gRPC :15002) |
+| SQL transformations | dbt + dbt-spark via Spark Thrift (:10000) |
 | Dashboard | Streamlit + Plotly + pandas |
 | Archival pipeline | opencode plugin → kafkajs → Redpanda → Redpanda Connect → Spark |
 | Docs | Docsify (`docs/index.html`) |

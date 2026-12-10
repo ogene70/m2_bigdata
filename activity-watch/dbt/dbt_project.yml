@@ -1,0 +1,14 @@
+name: activity_watch
+version: "1.0.0"
+config-version: 2
+
+profile: activity_watch
+model-paths: ["models"]
+test-paths: ["tests"]
+macro-paths: ["macros"]
+target-path: "target"
+clean-targets: ["target", "dbt_packages", "logs"]
+
+models:
+  activity_watch:
+    +file_format: iceberg

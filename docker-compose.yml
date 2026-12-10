@@ -116,6 +116,43 @@ services:
       <<: *spark-env
     depends_on:
       - spark-master
+
+  spark-thrift:
+    build: ./spark
+    pull_policy: build
+    container_name: m2-bigdata-spark-thrift
+    restart: unless-stopped
+    ports:
+      - "10000:10000"
+    command:
+      - /bin/bash
+      - -c
+      - '/opt/spark/bin/spark-sql --master local[1] -e "CREATE NAMESPACE IF NOT EXISTS iceberg.default" && exec /opt/spark/bin/spark-submit --class org.apache.spark.sql.hive.thriftserver.HiveThriftServer2 --master local[2] --name "dbt Thrift server"'
+    environment:
+      <<: *spark-env
+    depends_on:
+      nessie:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+
+  dbt:
+    build: ./activity-watch/dbt
+    container_name: m2-bigdata-dbt
+    restart: "no"
+    working_dir: /usr/app
+    volumes:
+      - ./activity-watch/dbt:/usr/app
+    command:
+      - /bin/bash
+      - -c
+      - 'for i in $(seq 1 60); do if (echo > /dev/tcp/spark-thrift/10000) >/dev/null 2>&1; then break; fi; echo "waiting for Spark Thrift..."; sleep 2; done; if ! (echo > /dev/tcp/spark-thrift/10000) >/dev/null 2>&1; then echo "Spark Thrift did not become available" >&2; exit 1; fi; dbt deps --profiles-dir /usr/app/profiles && dbt build --profiles-dir /usr/app/profiles'
+    depends_on:
+      spark-thrift:
+        condition: service_started
+      nessie:
+        condition: service_healthy
+
   documentation:
     build:
       context: ./docs

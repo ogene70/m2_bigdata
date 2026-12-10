@@ -1,0 +1,33 @@
+version: 2
+
+models:
+  - name: daily_app_usage
+    description: "Daily time and event counts by host and application."
+    columns:
+      - name: activity_date
+        tests:
+          - not_null
+      - name: hostname
+        tests:
+          - not_null
+      - name: app
+        tests:
+          - not_null
+  - name: window_usage
+    description: "Aggregated time by host, application, and redacted window title."
+    columns:
+      - name: hostname
+        tests:
+          - not_null
+      - name: app
+        tests:
+          - not_null
+  - name: daily_afk_summary
+    description: "Daily durations grouped by ActivityWatch AFK status."
+    columns:
+      - name: activity_date
+        tests:
+          - not_null
+      - name: hostname
+        tests:
+          - not_null

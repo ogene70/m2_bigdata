@@ -1,0 +1,30 @@
+{
+  "name": "m2_bigdata dbt",
+  "dockerComposeFile": [
+    "../docker-compose.yml",
+    "docker-compose.yml"
+  ],
+  "service": "dbt",
+  "runServices": [
+    "dbt"
+  ],
+  "workspaceFolder": "/usr/app",
+  "shutdownAction": "stopCompose",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "innoverio.vscode-dbt-power-user",
+        "ms-python.python"
+      ],
+      "settings": {
+        "python.defaultInterpreterPath": "/usr/local/bin/python",
+        "files.associations": {
+          "*.sql": "jinja-sql",
+          "*.yaml": "jinja-yaml",
+          "*.yml": "jinja-yaml",
+          "*.md": "jinja-md"
+        }
+      }
+    }
+  }
+}

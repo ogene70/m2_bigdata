@@ -1,0 +1,11 @@
+activity_watch:
+  target: dev
+  outputs:
+    dev:
+      type: spark
+      method: thrift
+      schema: analytics
+      host: spark-thrift
+      port: 10000
+      auth: NONE
+      threads: 4
