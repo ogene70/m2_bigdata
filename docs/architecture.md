@@ -85,7 +85,8 @@ flowchart LR
 | `spark-worker` | `./spark` | (scaled, default 1; `start.sh` uses 3) | — | Spark workers (4 cores / 4 GB each) |
 | `spark-connect` | `./spark` | `m2-bigdata-spark-connect` | `15002` | Spark Connect gRPC server |
 | `spark-thrift` | `./spark` | `m2-bigdata-spark-thrift` | `10000` | Spark SQL Thrift endpoint for dbt |
-| `dbt` | `./activity-watch/dbt` | `m2-bigdata-dbt` | — | Builds and tests ActivityWatch models against `iceberg.analytics.activity` |
+| `dbt` | `./activity-watch/dbt` | `m2-bigdata-dbt` | — | Builds and tests the Gold ActivityWatch marts from `analytics.activity` |
+| `dashboard-activity` | `./dashboard-activity` | `m2-bigdata-dashboard-activity` | `4002 → 8501` | Reads only the Gold tables produced by dbt |
 | `documentation` | `./docs` | `m2_bigdata-documentation-1` | `2000 → 80` | Docsify documentation site (nginx) |
 
 Shared environment anchor (`x-spark-env`): `ICEBERG_VERSION=1.11.0`, `AWS_REGION=us-east-1`.

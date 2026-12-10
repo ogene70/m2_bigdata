@@ -1,21 +1,14 @@
-"""Dashboard ActivityWatch - style skeuomorphique inspire Power Rangers.
+"""Dashboard ActivityWatch des usages agreges par dbt dans la couche Gold."""
 
-Affiche :
-- la liste des donnees disponibles dans le lakehouse (bucket ``activity`` / table Iceberg ``analytics.activity``)
-- le top 5 des logiciels en termes d'usage
-- le top 5 des fenetres en termes d'usage
-"""
-
-import io
 import os
-from datetime import datetime
 
 import pandas as pd
 import plotly.express as px
-import s3fs
 import streamlit as st
 from pyiceberg.catalog import load_catalog
 from pyiceberg.exceptions import NoSuchTableError
+
+from gold import load_gold_tables as read_gold_tables
 
 MINIO_ENDPOINT = os.getenv("MINIO_ENDPOINT", "s3:9000")
 MINIO_ACCESS_KEY = os.getenv("MINIO_ACCESS_KEY", "root")
@@ -23,8 +16,7 @@ MINIO_SECRET_KEY = os.getenv("MINIO_SECRET_KEY", "root-134")
 NESSIE_URI = os.getenv("NESSIE_URI", "http://nessie:19120/iceberg/")
 NESSIE_WAREHOUSE = os.getenv("NESSIE_WAREHOUSE", "warehouse")
 REGION = "us-east-1"
-BUCKET = "activity"
-ICEBERG_TABLE = "analytics.activity"
+REFRESH_SECONDS = int(os.getenv("DASHBOARD_REFRESH_SECONDS", "5"))
 
 RANGER_COLORS = ["#e30000", "#1e4fd8", "#ffd400", "#2ea44f", "#e84aa0", "#ff8c00"]
 
@@ -119,20 +111,7 @@ section[data-testid="stSidebar"] {
 """
 
 
-def get_fs():
-    return s3fs.S3FileSystem(
-        key=MINIO_ACCESS_KEY,
-        secret=MINIO_SECRET_KEY,
-        client_kwargs={"endpoint_url": f"http://{MINIO_ENDPOINT}"},
-        config_kwargs={"signature_version": "s3v4"},
-    )
-
-
 @st.cache_resource
-def get_s3_filesystem():
-    return get_fs()
-
-
 def iceberg_catalog():
     return load_catalog(
         "nessie",
@@ -149,58 +128,17 @@ def iceberg_catalog():
     )
 
 
-@st.cache_data(show_spinner=False, ttl=2)
-def load_iceberg_activity():
-    try:
-        cat = iceberg_catalog()
-        table = cat.load_table(ICEBERG_TABLE)
-        df = table.scan().to_arrow().to_pandas()
-        return sanitize_timestamps(df)
-    except (NoSuchTableError, FileNotFoundError, RuntimeError, ValueError, OSError):
-        return pd.DataFrame()
-    except Exception:
-        return pd.DataFrame()
+@st.cache_data(show_spinner=False, ttl=REFRESH_SECONDS)
+def load_gold_data():
+    return read_gold_tables(iceberg_catalog())
 
 
-def sanitize_timestamps(df):
-    if df.empty or "timestamp" not in df.columns:
-        return df
-    ts = pd.to_datetime(df["timestamp"], utc=True, errors="coerce")
-    df = df.copy()
-    df["timestamp"] = ts
-    return df
-
-
-def load_parquet_activity():
-    fs = get_s3_filesystem()
-    try:
-        entries = fs.find(f"{BUCKET}/")
-    except Exception:
-        return pd.DataFrame()
-    parquets = [p for p in entries if p.endswith(".parquet")]
-    frames = []
-    for path in parquets:
-        try:
-            with fs.open(path, "rb") as handle:
-                frames.append(pd.read_parquet(io.BytesIO(handle.read())))
-        except Exception:
-            continue
-    if not frames:
-        return pd.DataFrame()
-    df = pd.concat(frames, ignore_index=True)
-    return sanitize_timestamps(df)
-
-
-def list_parquet_objects(fs):
-    result = []
-    try:
-        found = fs.find(f"{BUCKET}/")
-    except Exception:
-        return result
-    for path in found:
-        if path.endswith(".parquet"):
-            result.append(path)
-    return sorted(result)
+def require_columns(frame, table_name, columns):
+    missing = sorted(set(columns) - set(frame.columns))
+    if missing:
+        raise ValueError(
+            f"Gold table analytics.{table_name} is missing columns: {', '.join(missing)}"
+        )
 
 
 st.set_page_config(page_title="Activity Watch - Morpher", page_icon="⚡", layout="wide")
@@ -209,54 +147,92 @@ st.markdown(POWER_RANGERS_CSS, unsafe_allow_html=True)
 st.markdown('<div class="ranger-title">⚡ ACTIVITY WATCH — MORPHER ⚡</div>', unsafe_allow_html=True)
 st.caption("Tableau de bord skeuomorphique — Power Rangers edition")
 
-# Chargement des donnees
-with st.spinner("Chargement du lakehouse activity..."):
-    df = load_iceberg_activity()
-    source_label = "Iceberg (Nessie)"
-    if df.empty:
-        df = load_parquet_activity()
-        source_label = "Parquet (MinIO)"
+# Chargement des tables Gold uniquement
+with st.spinner("Chargement des tables Gold depuis Iceberg..."):
+    try:
+        gold_tables = load_gold_data()
+    except NoSuchTableError as error:
+        st.error("Les tables Gold sont absentes. Lance `docker compose run --rm dbt dbt build`.")
+        st.exception(error)
+        st.stop()
 
-if df.empty:
-    st.warning("Aucune donnee d'activite trouvee dans le lakehouse.")
-    st.info(
-        "Verifie que le producer tourne, que Redpanda Connect ecrit dans le bucket "
-        "`activity` et que le job Spark `iceberg-ingest-activity` est actif."
-    )
+app_usage = gold_tables["daily_app_usage"].copy()
+window_usage = gold_tables["window_usage"].copy()
+afk_summary = gold_tables["daily_afk_summary"].copy()
+
+require_columns(
+    app_usage,
+    "daily_app_usage",
+    ("activity_date", "hostname", "app", "event_count", "total_duration_seconds"),
+)
+require_columns(
+    window_usage,
+    "window_usage",
+    ("hostname", "app", "title_preview", "event_count", "total_duration_seconds"),
+)
+require_columns(
+    afk_summary,
+    "daily_afk_summary",
+    ("activity_date", "hostname", "afk_status", "event_count", "total_duration_seconds"),
+)
+
+app_usage["activity_date"] = pd.to_datetime(
+    app_usage["activity_date"], errors="coerce"
+).dt.date
+afk_summary["activity_date"] = pd.to_datetime(
+    afk_summary["activity_date"], errors="coerce"
+).dt.date
+
+if app_usage.empty and window_usage.empty and afk_summary.empty:
+    st.warning("Les tables Gold existent, mais ne contiennent pas encore de donnees.")
+    st.info("Verifie que l'ingestion Spark est active et que `dbt build` a termine.")
     st.stop()
-
-# Normalisation minimale
-for column in ("app", "title_hash", "title_preview", "afk_status", "hostname", "source"):
-    if column not in df.columns:
-        df[column] = None
-df["duration"] = pd.to_numeric(df["duration"], errors="coerce").fillna(0.0)
 
 # Sidebar
 st.sidebar.markdown("### 🛰️ Controle du Morpher")
-hostnames = sorted([h for h in df["hostname"].dropna().unique() if h])
+hosts = set()
+for frame in (app_usage, window_usage, afk_summary):
+    hosts.update(frame["hostname"].dropna().astype(str))
+hostnames = sorted(hosts)
 selected_host = st.sidebar.selectbox("Hote", ["Tous"] + hostnames)
-sources = sorted([s for s in df["source"].dropna().unique() if s])
-selected_source = st.sidebar.multiselect("Source", sources, default=sources)
 
-filtered = df.copy()
+available_dates = sorted(
+    {
+        date
+        for frame in (app_usage, afk_summary)
+        for date in frame["activity_date"].dropna()
+    },
+    reverse=True,
+)
+selected_date = st.sidebar.selectbox("Jour", ["Toutes"] + available_dates)
+
+filtered_apps = app_usage
+filtered_windows = window_usage
+filtered_afk = afk_summary
 if selected_host != "Tous":
-    filtered = filtered[filtered["hostname"] == selected_host]
-if selected_source:
-    filtered = filtered[filtered["source"].isin(selected_source)]
+    filtered_apps = filtered_apps[filtered_apps["hostname"].astype(str) == selected_host]
+    filtered_windows = filtered_windows[filtered_windows["hostname"].astype(str) == selected_host]
+    filtered_afk = filtered_afk[filtered_afk["hostname"].astype(str) == selected_host]
+if selected_date != "Toutes":
+    filtered_apps = filtered_apps[filtered_apps["activity_date"] == selected_date]
+    filtered_afk = filtered_afk[filtered_afk["activity_date"] == selected_date]
 
-# Metriques
-window_df = filtered[filtered["source"].astype(str).str.startswith("aw-watcher-window")]
-total_duration = filtered["duration"].sum()
-n_events = len(filtered)
-n_apps = window_df["app"].dropna().nunique() if not window_df.empty else 0
-n_hosts = filtered["hostname"].nunique()
+# Metriques issues des agrégats Gold
+n_events = int(filtered_apps["event_count"].sum())
+total_duration_hours = filtered_apps["total_duration_seconds"].sum() / 3600
+n_apps = filtered_apps["app"].dropna().nunique()
+n_hosts = len(
+    set(filtered_apps["hostname"].dropna().astype(str))
+    | set(filtered_windows["hostname"].dropna().astype(str))
+    | set(filtered_afk["hostname"].dropna().astype(str))
+)
 
 cols = st.columns(4)
 for col, (label, value) in zip(
     cols,
     [
-        ("Evenements", f"{n_events:,}"),
-        ("Duree totale (s)", f"{int(total_duration):,}"),
+        ("Evenements fenetre", f"{n_events:,}"),
+        ("Usage logiciel (h)", f"{total_duration_hours:,.1f}"),
         ("Logiciels", f"{n_apps}"),
         ("Hotes", f"{n_hosts}"),
     ],
@@ -267,16 +243,19 @@ for col, (label, value) in zip(
         unsafe_allow_html=True,
     )
 
-st.caption(f"Source : **{source_label}** — bucket `{BUCKET}`")
+st.caption(
+    "Couche Gold : `analytics.daily_app_usage`, `analytics.window_usage` et "
+    "`analytics.daily_afk_summary`."
+)
 
 # Top 5 logiciels
 st.markdown('<div class="ranger-panel">', unsafe_allow_html=True)
 st.subheader("🏆 Top 5 des logiciels (usage)")
-if window_df.empty:
-    st.info("Aucun evenement de fenetre.")
+if filtered_apps.empty:
+    st.info("Aucune donnee Gold pour les filtres selectionnes.")
 else:
     top_apps = (
-        window_df.groupby("app", dropna=True)["duration"]
+        filtered_apps.groupby("app", dropna=True)["total_duration_seconds"]
         .sum()
         .sort_values(ascending=False)
         .head(5)
@@ -304,25 +283,22 @@ st.markdown("</div>", unsafe_allow_html=True)
 # Top 5 fenetres
 st.markdown('<div class="ranger-panel">', unsafe_allow_html=True)
 st.subheader("🪟 Top 5 des fenetres (usage)")
-if window_df.empty:
-    st.info("Aucun evenement de fenetre.")
+st.caption("Agregation sur toute la periode disponible dans la table Gold.")
+if filtered_windows.empty:
+    st.info("Aucune donnee Gold pour les filtres selectionnes.")
 else:
-    window_df = window_df.copy()
-    window_df["fenetre"] = window_df.apply(
-        lambda row: f"{row.get('app') or '(inconnu)'} — {row.get('title_preview') or ''}".strip(" —"),
-        axis=1,
+    top_windows = filtered_windows.copy()
+    top_windows["Fenetre"] = (
+        top_windows["app"].fillna("(inconnu)").astype(str)
+        + " — "
+        + top_windows["title_preview"].fillna("").astype(str)
     )
-    top_windows = (
-        window_df.groupby("fenetre", dropna=True)["duration"]
-        .sum()
-        .sort_values(ascending=False)
-        .head(5)
-        .reset_index()
-    )
-    top_windows.columns = ["Fenetre", "Duree (s)"]
+    top_windows = top_windows.sort_values(
+        "total_duration_seconds", ascending=False
+    ).head(5)
     fig = px.bar(
         top_windows,
-        x="Duree (s)",
+        x="total_duration_seconds",
         y="Fenetre",
         orientation="h",
         color="Fenetre",
@@ -338,22 +314,41 @@ else:
     st.plotly_chart(fig, use_container_width=True)
 st.markdown("</div>", unsafe_allow_html=True)
 
-# Liste des donnees disponibles dans le lakehouse
+# Syntheses Silver->Gold disponibles dans le tableau de bord
 st.markdown('<div class="ranger-panel">', unsafe_allow_html=True)
-st.subheader("📋 Donnees disponibles dans le lakehouse")
-display_cols = [
-    c for c in ("timestamp", "hostname", "source", "app", "title_preview", "afk_status", "duration")
-    if c in filtered.columns
-]
+st.subheader("📋 Usage quotidien par logiciel")
 st.dataframe(
-    filtered[display_cols].sort_values("timestamp", ascending=False) if "timestamp" in filtered.columns else filtered[display_cols],
+    filtered_apps.sort_values(
+        ["activity_date", "total_duration_seconds"], ascending=[False, False]
+    ),
     use_container_width=True,
     hide_index=True,
 )
-fs = get_s3_filesystem()
-parquet_objects = list_parquet_objects(fs)
-st.caption(f"Objets Parquet dans le bucket `{BUCKET}` : {len(parquet_objects)}")
-with st.expander("Voir les objets Parquet"):
-    for obj in parquet_objects:
-        st.code(obj)
+st.subheader("Statuts AFK par jour")
+if filtered_afk.empty:
+    st.info("Aucune synthese AFK pour les filtres selectionnes.")
+else:
+    afk_by_status = (
+        filtered_afk.groupby("afk_status", dropna=False)["total_duration_seconds"]
+        .sum()
+        .reset_index()
+    )
+    afk_by_status["afk_status"] = afk_by_status["afk_status"].fillna("inconnu")
+    st.plotly_chart(
+        px.bar(
+            afk_by_status,
+            x="afk_status",
+            y="total_duration_seconds",
+            color="afk_status",
+            color_discrete_sequence=RANGER_COLORS,
+        ),
+        use_container_width=True,
+    )
+    st.dataframe(
+        filtered_afk.sort_values(
+            ["activity_date", "total_duration_seconds"], ascending=[False, False]
+        ),
+        use_container_width=True,
+        hide_index=True,
+    )
 st.markdown("</div>", unsafe_allow_html=True)

@@ -6,9 +6,12 @@ Activity-watcher is a data project (Dashboard) which track all activity on the c
 
 This project must:
 
-- Display a list off all datas available in the lakehouse
-- Display the top five of software in terms of usage
-- Display  the top five of windows opened in term of usage
+- Read only the Gold Iceberg tables `analytics.daily_app_usage`,
+  `analytics.window_usage`, and `analytics.daily_afk_summary`.
+- Display the top five software applications and windows from Gold.
+- Display the daily application-usage and AFK summaries from Gold.
+- Keep Silver events, MinIO Parquet files, and raw ActivityWatch archives out of
+  the dashboard.
 
 ## Documentation
 
@@ -17,13 +20,31 @@ This project must:
 ## Architecture
 
 ```mermaid
-flowchart TB
-Producer((PC)) -.provide data.-> 
-App["ActivityWatch(app)"]-..->
-StorageSource[(S3:aw-watcher-window_NenouX,aw-watcher-afk_NenouX)] -.push event.-> 
-Streaming[Kafka] --> PreFiltering[Redpenda connect] -.filter PII data and store in s3 lakeHouse.-> StorageLakehouse[(s3:parquet)] --> Catalog[Nessie:iceberg format] --> ComputeRequest[Spark] -.push data.->
-Visualisation[Streamlit]
-
+flowchart LR
+    AW["ActivityWatch API"] --> PRODUCER["Producer"]
+    subgraph bronze["Bronze"]
+        RP["Redpanda topic activity"]
+    end
+    subgraph silver["Silver"]
+        CONNECT["Redpanda Connect<br/>removes full title"]
+        PARQUET["MinIO activity Parquet"]
+        SPARK["Spark ingest + dedupe"]
+        ACTIVITY[("Iceberg analytics.activity")]
+        STG["dbt stg_activity"]
+        RP --> CONNECT --> PARQUET --> SPARK --> ACTIVITY --> STG
+    end
+    PRODUCER --> RP
+    subgraph gold["Gold"]
+        APPS[("daily_app_usage")]
+        WINDOWS[("window_usage")]
+        AFK[("daily_afk_summary")]
+        STG --> APPS
+        STG --> WINDOWS
+        STG --> AFK
+    end
+    APPS --> DASH["Streamlit dashboard"]
+    WINDOWS --> DASH
+    AFK --> DASH
 ```
 
 ## Rules
